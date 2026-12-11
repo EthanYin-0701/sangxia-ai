@@ -33,7 +33,7 @@ import type { HookOutcome } from "./hooks/types.js";
 import { createProvider } from "./llm/factory.js";
 import type { LLMProvider } from "./llm/types.js";
 import { logger } from "./logger.js";
-import { connectMcpServer } from "./mcp/client.js";
+import { connectMcpServer, findToolNameCollisions } from "./mcp/client.js";
 import { loadProjectMemory, loadUserMemory, missingProjectMemory } from "./project-memory.js";
 import {
   forgetSessionTracking,
@@ -666,10 +666,20 @@ export class SangxiaAgent {
     // Connect the MCP servers the client passed, isolating failures per-server so
     // one bad server can't sink the whole session.
     const mcpTools: Tool[] = [];
+    const localTools: Tool[] = [...this.#builtinTools, ...(session.skills.length > 0 ? [useSkillTool] : [])];
     if (this.#config.mcp.enabled) {
       for (const server of session.mcpServers) {
         try {
           const conn = await connectMcpServer(server, this.#config.mcp.connectTimeoutMs);
+          // SA-78: model-visible names must stay unique after sanitizing and
+          // shortening. A server whose tools clash with a built-in or an
+          // earlier server is skipped as a whole (like any failing server).
+          const collisions = findToolNameCollisions([...localTools, ...mcpTools], conn.tools);
+          if (collisions.length > 0) {
+            await conn.close().catch(() => {});
+            logger.warn(`MCP '${server.name}' 已跳过：${collisions.join("；")}`);
+            continue;
+          }
           session.mcpConnections.push(conn);
           mcpTools.push(...conn.tools);
         } catch (e) {
@@ -680,11 +690,7 @@ export class SangxiaAgent {
 
     // Assemble this session's tool set: built-ins + use_skill (only if skills
     // exist) + the connected MCP tools.
-    session.tools = new ToolRegistry([
-      ...this.#builtinTools,
-      ...(session.skills.length > 0 ? [useSkillTool] : []),
-      ...mcpTools,
-    ]);
+    session.tools = new ToolRegistry([...localTools, ...mcpTools]);
     // Diagnostic used by scripts/smoke-mcp.mjs to verify MCP + skill wiring.
     logger.info(
       `session ${session.id} 工具集: builtin=${this.#builtinTools.length} ` +

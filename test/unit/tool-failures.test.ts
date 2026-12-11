@@ -253,3 +253,71 @@ describe("fetch_url to an internal address in auto mode (SA-27)", () => {
     assert.equal(fetched, false);
   });
 });
+
+describe("remembered 'always reject' is a hard deny (SA-73)", () => {
+  const askHook = () => fakeHooks(() => ({ ...emptyOutcome(), decision: "ask", hookName: "review", reason: "敏感" }));
+
+  it("a hook `ask` does not reopen the prompt", async () => {
+    let ran = false;
+    const r = await run({
+      tool: echoTool({ run: async () => ((ran = true), { output: "ran" }) }),
+      hooks: askHook(),
+      // Would approve if it were (wrongly) asked again.
+      permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }),
+      prepare: (session) => session.permissions.set("echo", "reject"),
+    });
+    assert.equal(r.permissionRequests, 0, "no prompt after 总是拒绝");
+    assert.equal(ran, false);
+    assertFailedOnce(r, /总是拒绝/, { dispatched: false });
+  });
+
+  it("a forceAsk + ignoreRemembered scope (fetch_url internal target) does not reopen the prompt", async () => {
+    let fetched = false;
+    const tool: Tool = { ...fetchUrlTool, run: async () => ((fetched = true), { output: "local" }) };
+    const r = await run({
+      tool,
+      rawArgs: JSON.stringify({ url: "http://localhost:11434/api/tags" }),
+      permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }),
+      prepare: (session) => session.permissions.set("fetch_url:origin:http://localhost:11434", "reject"),
+    });
+    assert.equal(r.permissionRequests, 0);
+    assert.equal(fetched, false);
+    assertFailedOnce(r, /总是拒绝/, { dispatched: false });
+  });
+
+  it("auto mode does not skip it either", async () => {
+    let ran = false;
+    const r = await run({
+      tool: echoTool({ needsPermission: true, run: async () => ((ran = true), { output: "ran" }) }),
+      mode: "auto",
+      prepare: (session) => session.permissions.set("echo", "reject"),
+    });
+    assert.equal(r.permissionRequests, 0);
+    assert.equal(ran, false);
+    assertFailedOnce(r, /总是拒绝/, { dispatched: false });
+  });
+
+  it("choosing 总是拒绝 under a hook `ask` sticks for the next call", async () => {
+    let session: Session | undefined;
+    const first = await run({
+      hooks: askHook(),
+      permission: async () => ({ outcome: { outcome: "selected", optionId: "reject_always" } }),
+      prepare: (s) => (session = s),
+    });
+    assert.equal(first.permissionRequests, 1);
+    assert.equal(session!.permissions.get("echo"), "reject");
+    const second = await run({
+      hooks: askHook(),
+      permission: async () => ({ outcome: { outcome: "selected", optionId: "allow_once" } }),
+      prepare: (s) => s.permissions.set("echo", session!.permissions.get("echo")!),
+    });
+    assert.equal(second.permissionRequests, 0);
+    assertFailedOnce(second, /总是拒绝/, { dispatched: false });
+  });
+
+  it("a remembered allow is still ignored by a hook `ask` (unchanged)", async () => {
+    const r = await run({ hooks: askHook(), prepare: (session) => session.permissions.set("echo", "allow") });
+    assert.equal(r.permissionRequests, 1);
+    assertFailedOnce(r, /用户拒绝执行此工具/, { dispatched: false });
+  });
+});

@@ -330,6 +330,7 @@ node dist/index.js tui  # 终端界面（见「终端界面（TUI）」）
 
 **`ask_user` 的限制**：ACP 没有专门的提问请求，`ask_user` 复用权限弹窗展示选项，因此只能选择、不能输入自由文本；选项末尾固定有「以上都不是（我来补充说明）」，用户选它（TUI 中按 Esc 同效）或关闭弹窗时，模型会结束回合改用文字询问。等待回答的上限是 30 分钟，取消 turn 会立即停止等待。
 - 弹窗里的“总是允许/拒绝”选项会注明本次记忆的范围。
+- **“总是拒绝”是硬拒绝**：命中已记住的“总是拒绝”（范围内任一记忆键）时直接拒绝、不再弹窗、工具不执行，且优先于更具体的“总是允许”；下面的强制弹窗（高危命令、内网地址、hook `ask`）与 `auto` 模式都只会让“总是允许”失效，不会让“总是拒绝”重新变成可批准的弹窗。
 
 **以下情况无论权限模式（含 auto / Full Access）都会强制弹窗**，只读工具也不例外：
 
@@ -343,7 +344,7 @@ node dist/index.js tui  # 终端界面（见「终端界面（TUI）」）
 ACP 客户端在 `session/new` 时传入的 `mcpServers` 会被逐个连接（`src/mcp/client.ts`），其远端工具动态并入该会话的工具集：
 
 - **传输**：stdio（`command`/`args`/`env`，必选支持）、Streamable HTTP、SSE（`url`/`headers`）；`initialize` 已声明 `mcpCapabilities: { http, sse }`。
-- **命名**：远端工具以 `mcp__<server>__<tool>` 暴露给模型，避免与内置工具/彼此重名（server 名里非 `[a-zA-Z0-9_-]` 的字符会先替换成 `_`；hook 的 `matcher` 按这个注册名匹配）。
+- **命名**：远端工具以 `mcp__<server>__<tool>` 暴露给模型，避免与内置工具/彼此重名（server / tool 名里非 `[a-zA-Z0-9_-]` 的字符会先替换成 `_`）。OpenAI 兼容端点要求函数名不超过 64 字符，超长时保留可读前缀、尾部换成 `_` + 原始 server/tool 名的 8 位 SHA-256，结果确定、跨重启稳定（权限记忆按这个名字）；替换/截断后若与内置工具或其它 MCP 工具重名，该 server 整体告警跳过（server 内部重名则连接失败），不会静默覆盖。实际调用始终路由到原始工具名。hook 的 `matcher` 同时匹配注册名和原始 `mcp__<server>__<tool>`，hook 输入里另有 `mcp_server` / `mcp_tool` 两个原始名字段。
 - **权限**：MCP 工具默认 `needsPermission=true`（外部副作用未知），首次调用走 `session/request_permission`。
 - **隔离**：单个 server 连接失败只告警并跳过，不影响其余工具与会话。
 - **开关**：`config.mcp.enabled` / `config.mcp.connectTimeoutMs`。
@@ -442,7 +443,7 @@ exit 0
 ### 决策语义
 
 - **`deny`**：`pre_tool_use` 直接回一个失败的 tool result（`Error: 被 hook <name> 拒绝：<reason>`，不弹权限、不执行，且必须回填历史以保持 `tool_calls` 配对）；`user_prompt_submit` 则向客户端说明原因并返回 `refusal`。
-- **`ask`**（仅 `pre_tool_use`）：**无条件**强制弹窗 —— 忽略"总是允许/总是拒绝"记忆，且**不会被 `permissionMode: "auto"` 与 `needsPermission: false` 短路**。也就是说：**Full Access / auto 模式下 `ask` 照样弹窗，只读工具（`read_file` / `grep` …，用于"读取敏感路径强制复核"）上同样弹窗**。auto 只是"平时别问我"的偏好，跳不过用户自己配置的策略层；唯一的退出方式是改配置（关掉该 hook 或 `hooks.enabled`），而不是切到 Full Access。
+- **`ask`**（仅 `pre_tool_use`）：**无条件**强制弹窗 —— 忽略"总是允许"记忆（已记住的"总是拒绝"仍直接拒绝、不弹窗），且**不会被 `permissionMode: "auto"` 与 `needsPermission: false` 短路**。也就是说：**Full Access / auto 模式下 `ask` 照样弹窗，只读工具（`read_file` / `grep` …，用于"读取敏感路径强制复核"）上同样弹窗**。auto 只是"平时别问我"的偏好，跳不过用户自己配置的策略层；唯一的退出方式是改配置（关掉该 hook 或 `hooks.enabled`），而不是切到 Full Access。
 - **`updatedInput`** 是**完整替换**（需要只改一个字段就自己读 `tool_input` 再原样带回其余字段），替换后会**重新过 JSON Schema 校验**；非法则本次工具调用**不执行**并回失败结果——绝不让被污染的输入进入执行。
 - 同一事件多条 hook **串行**执行：`updatedInput` 链式（后一条看到前一条的结果），`additionalContext` 全部拼接；`deny` > `ask` > `allow`。
 

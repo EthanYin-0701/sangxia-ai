@@ -8,7 +8,7 @@ import type { ChatMessage, LLMProvider, ToolCallRequest } from "../llm/types.js"
 import { logger } from "../logger.js";
 import type { Session } from "../session.js";
 import { persistHistoryReset, persistSession, persistToolEvent } from "../persistence.js";
-import { ensurePermission, resolvePermissionScope } from "./permissions.js";
+import { ensurePermission, rememberedRejection, resolvePermissionScope } from "./permissions.js";
 import type { Tool, ToolRegistry } from "./tool.js";
 import { ToolTimeoutError } from "./tool.js";
 import type { PermissionDecision } from "../session.js";
@@ -432,6 +432,15 @@ export async function runTurn(opts: RunTurnOptions): Promise<StopReason> {
 }
 
 /**
+ * Original MCP server/tool names for hook payloads (SA-78): `tool_name` is the
+ * model-visible (possibly sanitized/shortened) name; these let a hook see and
+ * match the real target. Absent for non-MCP tools.
+ */
+function mcpOriginFields(tool: Tool): Record<string, string> {
+  return tool.mcpOrigin ? { mcp_server: tool.mcpOrigin.server, mcp_tool: tool.mcpOrigin.tool } : {};
+}
+
+/**
  * Why a tool call did not produce a normal result (SA-9). Every value is one
  * exit of {@link executeToolCall}; all of them go through {@link failToolCall}.
  */
@@ -578,6 +587,7 @@ async function executeToolCallInner(call: ToolCallRequest, opts: RunTurnOptions,
       "pre_tool_use",
       hookPayload(session, "pre_tool_use", {
         tool_name: tool.name,
+        ...mcpOriginFields(tool),
         tool_call_id: toolCallId,
         tool_kind: tool.kind,
         tool_input: args,
@@ -643,12 +653,23 @@ async function executeToolCallInner(call: ToolCallRequest, opts: RunTurnOptions,
   //     default", it cannot silently swallow a hook's explicit "ask me");
   //   - `needsPermission: false` read-only tools (read_file/grep/…) must prompt
   //     too, which is what "读取敏感路径强制复核" is built on;
-  //   - `ignoreRemembered` makes a previous "always allow/reject" count for
-  //     nothing this once (the user's answer may still be remembered).
+  //   - `ignoreRemembered` makes a previous "always allow" count for nothing
+  //     this once (the user's answer may still be remembered). A remembered
+  //     "always reject" never gets here — the SA-73 hard deny below stops it.
   // SA-1: the tool's own permission scope can force the same unconditional
   // prompt (a path outside the workspace, a high-risk command), and narrows
   // what "always allow/reject" is remembered for.
   const scope = await resolvePermissionScope(tool, args, session);
+  // SA-73: hard-deny layer, evaluated before forceAsk / hook `ask` and
+  // regardless of `permissionMode` or `needsPermission`. A remembered "always
+  // reject" is final — no prompt that the user could approve by mistake, and
+  // the tool never runs. failToolCall still answers the tool_call.
+  const rejectedBy = rememberedRejection(session, scope);
+  if (rejectedBy) {
+    logger.info(`tool_call ${session.id} id=${toolCallId} name=${tool.name} 命中已记住的"总是拒绝" (${rejectedBy})`);
+    await failToolCall(opts, state, "permission_denied", "Error: 用户已选择总是拒绝此操作，未执行", "已按\"总是拒绝\"拒绝该操作");
+    return;
+  }
   const hookAsk = askHookName !== undefined;
   const forcedAsk = hookAsk || scope.forceAsk !== undefined;
   if (forcedAsk || (tool.needsPermission && session.permissionMode !== "auto")) {
@@ -809,6 +830,7 @@ async function applyPostToolUse(
     "post_tool_use",
     hookPayload(session, "post_tool_use", {
       tool_name: tool.name,
+      ...mcpOriginFields(tool),
       tool_call_id: toolCallId,
       tool_kind: tool.kind,
       tool_input: args,
