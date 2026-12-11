@@ -432,6 +432,15 @@ export async function runTurn(opts: RunTurnOptions): Promise<StopReason> {
 }
 
 /**
+ * Original MCP server/tool names for hook payloads (SA-78): `tool_name` is the
+ * model-visible (possibly sanitized/shortened) name; these let a hook see and
+ * match the real target. Absent for non-MCP tools.
+ */
+function mcpOriginFields(tool: Tool): Record<string, string> {
+  return tool.mcpOrigin ? { mcp_server: tool.mcpOrigin.server, mcp_tool: tool.mcpOrigin.tool } : {};
+}
+
+/**
  * Why a tool call did not produce a normal result (SA-9). Every value is one
  * exit of {@link executeToolCall}; all of them go through {@link failToolCall}.
  */
@@ -578,6 +587,7 @@ async function executeToolCallInner(call: ToolCallRequest, opts: RunTurnOptions,
       "pre_tool_use",
       hookPayload(session, "pre_tool_use", {
         tool_name: tool.name,
+        ...mcpOriginFields(tool),
         tool_call_id: toolCallId,
         tool_kind: tool.kind,
         tool_input: args,
@@ -820,6 +830,7 @@ async function applyPostToolUse(
     "post_tool_use",
     hookPayload(session, "post_tool_use", {
       tool_name: tool.name,
+      ...mcpOriginFields(tool),
       tool_call_id: toolCallId,
       tool_kind: tool.kind,
       tool_input: args,

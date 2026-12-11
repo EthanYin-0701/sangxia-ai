@@ -72,6 +72,13 @@ export interface Tool {
   readonly parameters: Record<string, unknown>;
 
   /**
+   * For MCP tools: the original server and tool names behind the model-visible
+   * `name`, which may be sanitized/shortened (SA-78). Calls are routed to
+   * `tool`; hooks see both forms.
+   */
+  readonly mcpOrigin?: { readonly server: string; readonly tool: string };
+
+  /**
    * Optional default deadline for a single invocation. Unset built-ins fall
    * back to `agent.toolTimeoutMs`; MCP tools are covered by that default.
    */
@@ -108,7 +115,11 @@ export class ToolRegistry {
   readonly #tools = new Map<string, Tool>();
 
   constructor(tools: Tool[]) {
-    for (const t of tools) this.#tools.set(t.name, t);
+    for (const t of tools) {
+      // SA-78: never let a later tool silently shadow an earlier one.
+      if (this.#tools.has(t.name)) throw new Error(`工具名重复: ${t.name}`);
+      this.#tools.set(t.name, t);
+    }
   }
 
   get(name: string): Tool | undefined {

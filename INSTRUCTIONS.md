@@ -344,7 +344,7 @@ node dist/index.js tui  # 终端界面（见「终端界面（TUI）」）
 ACP 客户端在 `session/new` 时传入的 `mcpServers` 会被逐个连接（`src/mcp/client.ts`），其远端工具动态并入该会话的工具集：
 
 - **传输**：stdio（`command`/`args`/`env`，必选支持）、Streamable HTTP、SSE（`url`/`headers`）；`initialize` 已声明 `mcpCapabilities: { http, sse }`。
-- **命名**：远端工具以 `mcp__<server>__<tool>` 暴露给模型，避免与内置工具/彼此重名（server 名里非 `[a-zA-Z0-9_-]` 的字符会先替换成 `_`；hook 的 `matcher` 按这个注册名匹配）。
+- **命名**：远端工具以 `mcp__<server>__<tool>` 暴露给模型，避免与内置工具/彼此重名（server / tool 名里非 `[a-zA-Z0-9_-]` 的字符会先替换成 `_`）。OpenAI 兼容端点要求函数名不超过 64 字符，超长时保留可读前缀、尾部换成 `_` + 原始 server/tool 名的 8 位 SHA-256，结果确定、跨重启稳定（权限记忆按这个名字）；替换/截断后若与内置工具或其它 MCP 工具重名，该 server 整体告警跳过（server 内部重名则连接失败），不会静默覆盖。实际调用始终路由到原始工具名。hook 的 `matcher` 同时匹配注册名和原始 `mcp__<server>__<tool>`，hook 输入里另有 `mcp_server` / `mcp_tool` 两个原始名字段。
 - **权限**：MCP 工具默认 `needsPermission=true`（外部副作用未知），首次调用走 `session/request_permission`。
 - **隔离**：单个 server 连接失败只告警并跳过，不影响其余工具与会话。
 - **开关**：`config.mcp.enabled` / `config.mcp.connectTimeoutMs`。

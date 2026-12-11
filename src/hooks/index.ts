@@ -61,7 +61,8 @@ export function hookEnv(payload: HookPayload): NodeJS.ProcessEnv {
 /**
  * `matcher` 作用在哪个 payload 字段上（缺省 = 该事件的 matcher 无效，构造时 warn）。
  *
- * - 工具事件：`tool_name`（工具注册名，MCP 工具为 `mcp__<server>__<tool>`）。
+ * - 工具事件：`tool_name`（工具注册名，MCP 工具为 `mcp__<server>__<tool>`；名称被
+ *   sanitize/截断时，原始 `mcp__<server>__<tool>` 也参与匹配，见 SA-78）。
  * - `session_start`：`source`（`startup` | `resume`），与 codex 的 `SessionStart`
  *   matcher 语义一致。
  */
@@ -138,9 +139,15 @@ export class HookRegistry {
     // 其它事件上配了也忽略（构造时已 warn 一次），否则一条写错位置的 matcher 会让
     // hook 静默不执行。
     const matchField = MATCHER_FIELDS[event];
-    const matchValue = matchField === undefined ? "" : String(payload[matchField] ?? "");
+    const matchValues = matchField === undefined ? [] : [String(payload[matchField] ?? "")];
+    // SA-78: an MCP tool's model-visible name may be sanitized/shortened; a
+    // matcher written against the original `mcp__<server>__<tool>` still applies.
+    if (matchField === "tool_name" && typeof payload.mcp_server === "string" && typeof payload.mcp_tool === "string") {
+      const original = `mcp__${payload.mcp_server}__${payload.mcp_tool}`;
+      if (!matchValues.includes(original)) matchValues.push(original);
+    }
     const selected = this.#entries[event].filter(
-      ({ matcher }) => matchField === undefined || !matcher || matcher.test(matchValue),
+      ({ matcher }) => matchField === undefined || !matcher || matchValues.some((v) => matcher.test(v)),
     );
     let effectiveInput =
       event === "pre_tool_use" && payload.tool_input && typeof payload.tool_input === "object"
