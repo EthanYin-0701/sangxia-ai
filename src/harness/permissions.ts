@@ -39,16 +39,37 @@ export function rememberedDecision(session: Session, scope: PermissionScope): Pe
 }
 
 /**
+ * Hard-deny layer (SA-73): the memory key of a remembered "always reject" that
+ * covers this call, if any.
+ *
+ * Unlike {@link rememberedDecision}, this is **not** subject to
+ * `ignoreRemembered` / `forceAsk` / a hook's `ask`: those exist to stop a
+ * remembered *allow* from silently approving a risky call, and must never
+ * turn the user's explicit "总是拒绝" back into a prompt that can be approved.
+ * Any reject among the scope's keys wins over a more specific allow
+ * ("显式 deny 永远优先"). `remember` is checked too, so a scope with an empty
+ * `lookup` (fail-closed scope computation) still honors its own key.
+ */
+export function rememberedRejection(session: Session, scope: PermissionScope): string | undefined {
+  for (const key of new Set([...scope.lookup, scope.remember])) {
+    if (session.permissions.get(key) === "reject") return key;
+  }
+  return undefined;
+}
+
+/**
  * Ask the client for permission to run a tool, honoring any remembered
  * "always" decision for the call's {@link PermissionScope} within the session.
  *
  * Uses the ACP `session/request_permission` method. If the turn was cancelled
  * mid-request, either the client response or the turn signal can reject it.
  *
- * `opts.ignoreRemembered` (D14) makes a remembered "always allow/reject" count
- * for nothing this once — that is what a hook's `ask` decision means ("记忆不算
- * 数，这次必须问"). The user's answer may still be written back to the memory
- * map (unless they chose `allow_once` / `reject_once`).
+ * `opts.ignoreRemembered` (D14) makes a remembered "always allow" count for
+ * nothing this once — that is what a hook's `ask` decision means ("记忆不算
+ * 数，这次必须问"). A remembered "always reject" is never ignored (SA-73, see
+ * {@link rememberedRejection}): it rejects without prompting. The user's answer
+ * may still be written back to the memory map (unless they chose
+ * `allow_once` / `reject_once`).
  */
 export async function ensurePermission(
   conn: ClientChannel,
@@ -62,6 +83,7 @@ export async function ensurePermission(
 ): Promise<PermissionDecision> {
   if (signal?.aborted) return "reject";
   const scope = opts.scope ?? { lookup: [tool.name], remember: tool.name };
+  if (rememberedRejection(session, scope)) return "reject";
   const remembered = opts.ignoreRemembered ? undefined : rememberedDecision(session, scope);
   if (remembered) return remembered;
 
