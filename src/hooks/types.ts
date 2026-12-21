@@ -23,8 +23,23 @@ export type HookEvent = (typeof HOOK_EVENTS)[number];
 export interface HookEntry {
   /** 日志标识，缺省用 command。 */
   name?: string;
-  /** 经 shell 执行。路径形态的命令已在加载期解析成绝对路径（D15）。 */
+  /**
+   * 无 `args` 时：经 shell 执行的命令串，路径形态的命令已在加载期解析成绝对路径（D15）。
+   * 有 `args` 时：**单个可执行文件**（裸名走 PATH，路径形态同样在加载期解析），不经 shell。
+   */
   command: string;
+  /**
+   * argv 形态（SA-88）：提供时以 `spawn(command, args)` 直接执行，不经 shell 重解析 ——
+   * 元素里的空格、引号、`$()` 都按字面传给进程。对齐 Claude 插件 hook 的
+   * `{ "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/…"] }` 形态。
+   */
+  args?: string[];
+  /**
+   * 路径变量（内部字段，不来自用户配置；例如插件层提供的 `CLAUDE_PLUGIN_ROOT`）：
+   * 只在 argv 形态的 `command` / `args` 元素里对 `${NAME}` 做**字面**替换，
+   * 同时注入 hook 进程的 env。
+   */
+  vars?: Record<string, string>;
   /**
    * 事件级过滤器（JS 正则），只对**有可匹配字段**的事件有意义：
    * `pre_tool_use` / `post_tool_use` 作用于工具注册名（MCP 工具必须带前缀，如

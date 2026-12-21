@@ -167,6 +167,7 @@ node dist/index.js tui  # 终端界面（见「终端界面（TUI）」）
         // { "name": "guard-writes", "matcher": "^(write_file|edit_file)$", "command": "bash ${HOME}/.config/sangxia/hooks/guard-writes.sh" },
         // { "name": "guard-bash", "matcher": "^bash$", "command": "bash ${HOME}/.config/sangxia/hooks/guard-bash.sh", "onError": "deny" },
         // MCP 工具用注册名（带前缀）：{ "name": "guard-mcp", "matcher": "^mcp__router__execute_terminal_command$", "command": "…" }
+        // argv 形态（不经 shell）：{ "name": "py-guard", "matcher": "^bash$", "command": "/usr/bin/python3", "args": ["${HOME}/.config/sangxia/hooks/guard.py", "--strict"] }
       ],
       "post_tool_use": [],
       "turn_end": [],
@@ -446,6 +447,10 @@ exit 0
 - **`updatedInput`** 是**完整替换**（需要只改一个字段就自己读 `tool_input` 再原样带回其余字段），替换后会**重新过 JSON Schema 校验**；非法则本次工具调用**不执行**并回失败结果——绝不让被污染的输入进入执行。
 - 同一事件多条 hook **串行**执行：`updatedInput` 链式（后一条看到前一条的结果），`additionalContext` 全部拼接；`deny` > `ask` > `allow`。
 
+### argv 形态（`command` + `args`）
+
+条目带 `args: string[]` 时按 **argv 形态**执行：`command` 是**单个可执行文件**（裸名如 `python3` 走 `PATH`；路径形态按上文规则在加载期解析成绝对路径，路径里可以有空格），`args` 逐个原样传给进程，**不经 shell** —— 参数里的空格、引号、`$()`、`;` 都按字面到达脚本。stdin 信封、退出码语义、超时/取消时终止整个进程组、stdout/stderr 采集与 UTF-8 解码都与 shell-string 形态完全相同；没有 `args` 的条目行为不变。配置文件里的 `${ENV}` 插值照常在加载期完成（对 `args` 元素是字面替换）。这是 Claude 插件 hook（`"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/…"]`）的执行形态。
+
 ### 安全说明（务必读）
 
 - **配置级 hook 一律用绝对路径**（或 `${HOME}/…`）。相对路径的解析基准是**声明它的那份配置所在的目录**（配置级 = 配置文件目录，项目级 = 项目根），**不是 session cwd**；路径形态的命令在加载期就解析并校验存在性，找不到时配置加载报错并阻止会话（ACP 握手仍可用）。这条规则是必须的：如果基准是 session cwd，全局配置里一句 `.sangxia/hooks/guard.sh` 就会在你打开任意恶意仓库时执行**那个仓库里**的同名脚本，而你以为是自己的守卫脚本。
@@ -568,7 +573,7 @@ npm run smoke:openai # 真实 OpenAIProvider 流式路径（本地假服务器�
 npm run smoke:mcp    # MCP 工具接入冒烟
 npm run smoke:skill  # 技能层冒烟（发现/目录注入/use_skill 加载）
 npm run smoke:tui    # TUI 层 headless 冒烟（命令/输入/通知映射/内存配对/取消）
-npm run smoke:hooks  # Hook 层冒烟（拦截/改写/ask/超时/取消/路径基准/项目级 hooks/配置分层，89 项断言）
+npm run smoke:hooks  # Hook 层冒烟（拦截/改写/ask/超时/取消/路径基准/项目级 hooks/配置分层/argv 形态，95 项断言）
 npm run smoke:reliability # 截断/空响应/Schema/超时/取消与断连回归
 npm run smoke:setup  # setup 向导（headless 路径/验证回退/保留旧配置/权限）
 npm run smoke:permissions # 细粒度权限记忆 + 工作区边界 + 高危命令强制确认

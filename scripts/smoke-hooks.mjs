@@ -25,6 +25,7 @@ import { isolatedEnv, startAgent, registryInitialize } from "./lib/acp-process.m
 //  22  config layering: global base + project overlay — hooks appended, hooks.enabled honoured
 //  23  global config alone boots a project that has no config of its own
 //  24  unknown event name / unknown hooks key ⇒ fail fast (no silent no-op)
+//  25  argv-form hook (command + args) bypasses the shell (SA-88)
 //
 // Run: npm run build && node scripts/smoke-hooks.mjs
 
@@ -1082,6 +1083,55 @@ await withAgent(
     await agent.close();
   } finally { agent.child.kill("SIGKILL"); }
 }
+
+// 25) argv-form hook (command + args, no shell) — SA-88.
+await withAgent(
+  "argv",
+  {
+    hooks: {
+      enabled: true,
+      events: {
+        pre_tool_use: [
+          {
+            name: "argv-guard",
+            matcher: "^bash$",
+            command: process.execPath,
+            args: ["__DIR__/argv-guard.mjs", "a b", `"q" 'q'`, "$(touch __DIR__/pwned)", "; touch __DIR__/pwned2"],
+          },
+        ],
+      },
+    },
+    hookFiles: (dir) => ({
+      "argv-guard.mjs":
+        `import { readFileSync, writeFileSync } from "node:fs";\n` +
+        `const env = JSON.parse(readFileSync(0, "utf8"));\n` +
+        `writeFileSync(${JSON.stringify(join(dir, "argv.json"))}, JSON.stringify({ argv: process.argv.slice(2), env }));\n` +
+        `process.stdout.write(JSON.stringify({ decision: "deny", reason: "argv 形态拒绝" }));\n`,
+    }),
+  },
+  async (ctx) => {
+    console.error("[25] argv 形态 hook（不经 shell）");
+    rounds = [
+      { toolCalls: [{ name: "bash", arguments: { command: `echo hi > "${ctx.dir}/bash-sentinel"` } }] },
+      { content: "收到" },
+    ];
+    const res = await ctx.prompt("跑个命令");
+    ok(res.stopReason === "end_turn", "argv hook：turn 正常收敛");
+    ok(ctx.read("bash-sentinel") === null, "argv hook 的 deny 生效（bash 未执行）");
+    ok(
+      ctx.results().some((t) => t.includes("被 hook argv-guard 拒绝：argv 形态拒绝")),
+      `argv hook 的 decision 被采用，实际: ${JSON.stringify(ctx.results())}`,
+    );
+    const seen = ctx.readJson("argv.json");
+    ok(seen?.env?.hook_event_name === "pre_tool_use" && seen?.env?.tool_name === "bash", "argv hook 收到 stdin 信封");
+    ok(
+      JSON.stringify(seen?.argv) ===
+        JSON.stringify(["a b", `"q" 'q'`, `$(touch ${ctx.dir}/pwned)`, `; touch ${ctx.dir}/pwned2`]),
+      `参数中的空格/引号/$() 原样到达进程，实际: ${JSON.stringify(seen?.argv)}`,
+    );
+    ok(ctx.read("pwned") === null && ctx.read("pwned2") === null, "参数没有被 shell 解释");
+  },
+);
 
 clearTimeout(failTimer);
 for (const res of heldOpen) res.destroy();

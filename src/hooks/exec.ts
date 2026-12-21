@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import type { HookEntry, HookOutput, HookPayload } from "./types.js";
 
 /**
@@ -10,7 +11,9 @@ import type { HookEntry, HookOutput, HookPayload } from "./types.js";
  * - 其它非 0 / 超时 / 信号 / stdout 非空但解析不出决策 ⇒ **失败**，按 `onError` 处理；
  * - signal（turn 的 AbortSignal）abort ⇒ 杀掉进程并按 allow 静默返回（用户已取消）；
  * - 超时先 SIGTERM 再 SIGKILL，**整棵进程组**（`shell: true` 下 child 是 /bin/sh，
- *   只杀 shell 会留下孙进程继续跑）。
+ *   只杀 shell 会留下孙进程继续跑）；
+ * - `entry.args` 存在时走 argv 形态：`spawn(command, args)` 不经 shell（SA-88），
+ *   其余语义（信封、退出码、超时、进程组终止）完全相同。
  */
 
 /** stdout / stderr 各自的累计上限（防止狂打印的 hook 撑爆内存）。 */
@@ -138,6 +141,22 @@ function stderrTail(stderr: string): string {
   return text.length <= STDERR_REASON_CHARS ? text : text.slice(-STDERR_REASON_CHARS);
 }
 
+/**
+ * argv 形态的路径变量替换（SA-88）：只把 `vars` 里**已知**的 `${NAME}` 字面替换成值，
+ * 不做任何 shell 解析或二次展开；未知的 `${…}` 原样保留（由调用方在加载期决定是否报错）。
+ */
+export function substituteVars(text: string, vars: Record<string, string> | undefined): string {
+  if (!vars) return text;
+  return text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name: string) =>
+    Object.prototype.hasOwnProperty.call(vars, name) ? vars[name]! : whole,
+  );
+}
+
+/** 路径变量同时经 env 注入（例如 `CLAUDE_PLUGIN_ROOT`），脚本内部可直接读取。 */
+function hookProcessEnv(entry: HookEntry, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return entry.vars ? { ...env, ...entry.vars } : env;
+}
+
 export function runHookProcess(
   entry: HookEntry,
   payload: HookPayload,
@@ -163,18 +182,28 @@ export function runHookProcess(
     let stderr = "";
     let outBytes = 0;
     let errBytes = 0;
+    const outDecoder = new StringDecoder("utf8");
+    const errDecoder = new StringDecoder("utf8");
     let killTimer: NodeJS.Timeout | undefined;
     /** 兜底定时器（unref 过）：管道不关时也能收尾。 */
     const extraTimers: (NodeJS.Timeout | undefined)[] = [];
 
-    const child = spawn(entry.command, {
-      shell: opts.shell ?? true,
+    const spawnOptions = {
       cwd: opts.cwd,
-      env: opts.env,
-      // 进程组：超时/取消时能杀掉 shell 及其所有子孙进程。
+      env: hookProcessEnv(entry, opts.env),
+      // 进程组：超时/取消时能杀掉 shell（或 argv 进程）及其所有子孙进程。
       detached: process.platform !== "win32",
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+      stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
+    };
+    // argv 形态（SA-88）：command 是单个可执行文件，args 逐个原样传给 execve，
+    // 不经 shell —— 参数里的空格、引号、`$()`、`;` 都不会被解释。
+    // shell-string 形态行为不变。
+    const child = entry.args !== undefined
+      ? spawn(substituteVars(entry.command, entry.vars), entry.args.map((a) => substituteVars(a, entry.vars)), {
+          ...spawnOptions,
+          shell: false,
+        })
+      : spawn(entry.command, { ...spawnOptions, shell: opts.shell ?? true });
 
     const killTree = (sig: NodeJS.Signals) => {
       const pid = child.pid;
@@ -235,17 +264,19 @@ export function runHookProcess(
       stderr,
     });
 
+    // 按字节收集、用 StringDecoder 增量解码：逐块 `chunk.toString("utf8")` 会把跨块
+    // 边界的多字节字符（中文/emoji）解成 U+FFFD（SA-25 / SA-88）。
     child.stdout?.on("data", (chunk: Buffer) => {
       if (outBytes >= MAX_STREAM_BYTES) return;
-      outBytes += chunk.length;
-      stdout += chunk.toString("utf8");
-      if (outBytes > MAX_STREAM_BYTES) stdout = stdout.slice(0, MAX_STREAM_BYTES);
+      const take = chunk.subarray(0, MAX_STREAM_BYTES - outBytes);
+      outBytes += take.length;
+      stdout += outDecoder.write(take);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       if (errBytes >= MAX_STREAM_BYTES) return;
-      errBytes += chunk.length;
-      stderr += chunk.toString("utf8");
-      if (errBytes > MAX_STREAM_BYTES) stderr = stderr.slice(0, MAX_STREAM_BYTES);
+      const take = chunk.subarray(0, MAX_STREAM_BYTES - errBytes);
+      errBytes += take.length;
+      stderr += errDecoder.write(take);
     });
 
     // stdin：一次写完即关闭。hook 不读 stdin 时的 EPIPE 忽略，不算错误。
@@ -263,6 +294,8 @@ export function runHookProcess(
     }
 
     child.on("close", (code, signalName) => {
+      stdout += outDecoder.end();
+      stderr += errDecoder.end();
       if (cancelled) return finish(cancelledResult());
       if (timedOut) return finish(failure(`hook 超时（${opts.timeoutMs}ms）已终止`));
       const parsed = parseHookOutput(stdout);
