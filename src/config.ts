@@ -263,6 +263,8 @@ const hookEntrySchema = z.object({
   name: z.string().optional(),
   /** 经 shell 执行。路径形态的命令在加载期解析成绝对路径（相对**配置文件目录**）。 */
   command: z.string().min(1),
+  /** argv 形态（SA-88）：提供时 command 为单个可执行文件，args 逐个原样传入，不经 shell。 */
+  args: z.array(z.string()).optional(),
   /** JS 正则：工具事件匹配工具名，`session_start` 匹配 `source`（startup/resume）。 */
   matcher: z.string().optional(),
   /** 覆盖全局 `hooks.timeoutMs`。 */

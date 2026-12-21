@@ -167,6 +167,7 @@ node dist/index.js tui  # 终端界面（见「终端界面（TUI）」）
         // { "name": "guard-writes", "matcher": "^(write_file|edit_file)$", "command": "bash ${HOME}/.config/sangxia/hooks/guard-writes.sh" },
         // { "name": "guard-bash", "matcher": "^bash$", "command": "bash ${HOME}/.config/sangxia/hooks/guard-bash.sh", "onError": "deny" },
         // MCP 工具用注册名（带前缀）：{ "name": "guard-mcp", "matcher": "^mcp__router__execute_terminal_command$", "command": "…" }
+        // argv 形态（不经 shell）：{ "name": "py-guard", "matcher": "^bash$", "command": "/usr/bin/python3", "args": ["${HOME}/.config/sangxia/hooks/guard.py", "--strict"] }
       ],
       "post_tool_use": [],
       "turn_end": [],
@@ -366,6 +367,10 @@ description: 一句话说明何时用它（会进 system prompt 清单）
 
 - **发现目录**：默认 `<cwd>/skills` 与 `~/.config/sangxia/skills`（同名时项目优先，即项目技能盖过全局同名技能）；也可以用 `config.skills.dirs` 显式指定目录列表（相对路径按会话 cwd 解析）——注意 `dirs` **非空即替换**默认列表，那时全局技能目录不会自动参与，需要自己把它一并列进去。
 - **技能目录**：`use_skill` 返回的第一行是 `技能目录: <该技能的绝对目录>`，`SKILL.md` 里引用随技能附带的脚本时写成 `<技能目录>/scripts/...`，不要在正文里用 shell 循环猜路径（Windows 上 `bash` 工具实际跑的是 PowerShell）。
+- **frontmatter 语法**（`src/skills/frontmatter.ts`）：YAML 的安全子集——单行标量（含单/双引号）、缩进续行的多行标量、`>` / `|` 块标量、`[a, b]` 行内列表（可跨行）与 `- item` 块列表；嵌套映射原样保留为文本，不做解释。括号与引号内的逗号/空格不会切分列表项，所以 `allowed-tools: Bash(git add:*), Read` 这类 Claude 权限表达式能正确解析。
+- **已解析的字段**：`allowed-tools`、`user-invocable`、`disable-model-invocation`、`context`、`argument-hint`（其它字段原样保留）。目前只是**解析并记录**，还不改变行为：`allowed-tools` 的授权匹配和按 `disable-model-invocation` 过滤清单分别由后续的 SA-79 / SA-82 接入。
+- **技能激活**：每次 `use_skill` 都会在当前 turn 记一条激活记录（技能名、turn、父激活）；turn 结束、被取消或出错时全部清空。每轮临时授权（`src/harness/grants.ts`，例如项目初始化时的授权）**不会**写进"总是允许/总是拒绝"的记忆。权限判定顺序为：已记住的「总是拒绝」→ 本轮临时授权 → 已记住的「总是允许」→ 弹窗询问。hook `ask` 与高危命令（`ignoreRemembered`）会同时忽略临时授权和已记住的决策；其它 `forceAsk` 调用（如工作区外路径）无法被基于规则的临时授权放行。
+- **Claude 权限表达式**（`src/harness/claude-permissions.ts`）：负责把 `Bash(git status:*)` / `Bash(npm run *)`、`Read(./src/**)` / `Edit(src/**/*.ts)` / `Read(.env)`、`WebFetch(domain:x.com)`、`Skill(name)` / `Skill(plugin:*)`、`mcp__server__tool` / `mcp__server__*` 解析成 Sangxia 的规范工具名和匹配器。Claude 工具与 Sangxia 工具的对应关系：`Read` → read_file/list_dir/glob/grep，`Edit` → edit_file/write_file，`Bash` → bash，`WebFetch` → fetch_url，`Skill` → use_skill。没有等价工具的（`Agent`/`Task`/`WebSearch`/`NotebookEdit`）以及解析不了的表达式一律 **fail closed**，并返回诊断信息。复合命令（`;`、`&&`、`|`、重定向、`$()`）只能被**完整命令**规则匹配。基于规则的临时授权**不会**放行 `forceAsk` 的调用（工作区外、高危命令、内网地址）。
 - **开关**：`config.skills.enabled`。
 
 ## Hook（生命周期钩子）
@@ -445,6 +450,10 @@ exit 0
 - **`ask`**（仅 `pre_tool_use`）：**无条件**强制弹窗 —— 忽略"总是允许/总是拒绝"记忆，且**不会被 `permissionMode: "auto"` 与 `needsPermission: false` 短路**。也就是说：**Full Access / auto 模式下 `ask` 照样弹窗，只读工具（`read_file` / `grep` …，用于"读取敏感路径强制复核"）上同样弹窗**。auto 只是"平时别问我"的偏好，跳不过用户自己配置的策略层；唯一的退出方式是改配置（关掉该 hook 或 `hooks.enabled`），而不是切到 Full Access。
 - **`updatedInput`** 是**完整替换**（需要只改一个字段就自己读 `tool_input` 再原样带回其余字段），替换后会**重新过 JSON Schema 校验**；非法则本次工具调用**不执行**并回失败结果——绝不让被污染的输入进入执行。
 - 同一事件多条 hook **串行**执行：`updatedInput` 链式（后一条看到前一条的结果），`additionalContext` 全部拼接；`deny` > `ask` > `allow`。
+
+### argv 形态（`command` + `args`）
+
+条目带 `args: string[]` 时按 **argv 形态**执行：`command` 是**单个可执行文件**（裸名如 `python3` 走 `PATH`；路径形态按上文规则在加载期解析成绝对路径，路径里可以有空格），`args` 逐个原样传给进程，**不经 shell** —— 参数里的空格、引号、`$()`、`;` 都按字面到达脚本。stdin 信封、退出码语义、超时/取消时终止整个进程组、stdout/stderr 采集与 UTF-8 解码都与 shell-string 形态完全相同；没有 `args` 的条目行为不变。配置文件里的 `${ENV}` 插值照常在加载期完成（对 `args` 元素是字面替换）。这是 Claude 插件 hook（`"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/…"]`）的执行形态。
 
 ### 安全说明（务必读）
 
@@ -568,7 +577,7 @@ npm run smoke:openai # 真实 OpenAIProvider 流式路径（本地假服务器�
 npm run smoke:mcp    # MCP 工具接入冒烟
 npm run smoke:skill  # 技能层冒烟（发现/目录注入/use_skill 加载）
 npm run smoke:tui    # TUI 层 headless 冒烟（命令/输入/通知映射/内存配对/取消）
-npm run smoke:hooks  # Hook 层冒烟（拦截/改写/ask/超时/取消/路径基准/项目级 hooks/配置分层，89 项断言）
+npm run smoke:hooks  # Hook 层冒烟（拦截/改写/ask/超时/取消/路径基准/项目级 hooks/配置分层/argv 形态，95 项断言）
 npm run smoke:reliability # 截断/空响应/Schema/超时/取消与断连回归
 npm run smoke:setup  # setup 向导（headless 路径/验证回退/保留旧配置/权限）
 npm run smoke:permissions # 细粒度权限记忆 + 工作区边界 + 高危命令强制确认

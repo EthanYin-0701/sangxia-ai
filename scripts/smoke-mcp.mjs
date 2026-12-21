@@ -108,7 +108,7 @@ try {
   const skills = await discoverSkills(workdir, []);
   assert.equal(skills.length, 1, "应发现 1 个技能");
   assert.match(skillCatalogPrompt(skills), /hello: 打招呼的示例技能。/, "目录应含技能描述");
-  const body = await useSkillTool.run({ name: "hello" }, { session: { skills }, signal: new AbortController().signal });
+  const body = await useSkillTool.run({ name: "hello" }, { session: { skills, skillActivations: [], turnId: 1, grantSeq: 0 }, signal: new AbortController().signal });
   assert.match(body.output, /你好/, "use_skill 应返回 SKILL.md 正文");
   console.error("✓ 技能发现 + use_skill 正文加载");
 

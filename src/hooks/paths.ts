@@ -65,6 +65,14 @@ export function assertValidHookEntries(entries: HookEntry[], where: string): voi
     if (typeof entry.command !== "string" || entry.command.trim().length === 0) {
       throw new Error(`${where}: hook "${label}" 缺少 command`);
     }
+    if (entry.args !== undefined) {
+      if (!Array.isArray(entry.args) || entry.args.some((a) => typeof a !== "string")) {
+        throw new Error(`${where}: hook "${label}" 的 args 必须是字符串数组`);
+      }
+      if (entry.command !== entry.command.trim()) {
+        throw new Error(`${where}: hook "${label}" 的 command（argv 形态）不能有首尾空白`);
+      }
+    }
     if (entry.matcher !== undefined) {
       if (typeof entry.matcher !== "string") throw new Error(`${where}: hook "${label}" 的 matcher 必须是字符串`);
       try {
@@ -89,8 +97,11 @@ export function assertValidHookEntries(entries: HookEntry[], where: string): voi
  */
 export function resolveHookCommands(entries: HookEntry[], baseDir: string, where: string): HookEntry[] {
   return entries.map((entry) => {
-    if (!isPathLikeCommand(entry.command)) return entry;
-    const parts = entry.command.trim().split(/\s+/);
+    // argv 形态（SA-88）：command 整体就是一个可执行文件（可以含空格），不按空白切分；
+    // args 原样保留（参数里的相对路径属于脚本语义，不由加载期改写）。
+    const argv = entry.args !== undefined;
+    if (!isPathLikeCommand(argv ? entry.command.replace(/\s/g, "_") : entry.command)) return entry;
+    const parts = argv ? [entry.command] : entry.command.trim().split(/\s+/);
     const expanded = expandHome(parts[0]!);
     const absolute = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded);
     let isFile: boolean;
@@ -105,6 +116,6 @@ export function resolveHookCommands(entries: HookEntry[], baseDir: string, where
           `（路径形态命令按 ${baseDir} 解析；配置级 hook 请用绝对路径或 \${HOME}/…）`,
       );
     }
-    return { ...entry, command: [absolute, ...parts.slice(1)].join(" ") };
+    return { ...entry, command: argv ? absolute : [absolute, ...parts.slice(1)].join(" ") };
   });
 }
