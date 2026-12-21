@@ -1,4 +1,5 @@
 import type { Session } from "../session.js";
+import { firstMatchingRule, type PermissionRule, type RuleCall } from "./claude-permissions.js";
 import type { PermissionScope } from "./tool.js";
 
 /**
@@ -37,6 +38,12 @@ export interface TemporaryGrant {
   activationId?: number;
   /** Permission scope keys (same space as `PermissionScope.lookup`). */
   keys: ReadonlySet<string>;
+  /**
+   * Claude permission-expression rules (SA-87), e.g. a skill's `allowed-tools`.
+   * Unlike `keys`, a rule never answers a `forceAsk` scope (outside the
+   * workspace, high-risk command, internal URL): those always prompt.
+   */
+  rules: readonly PermissionRule[];
 }
 
 /** Start a new prompt turn; returns its id. Clears leftovers defensively. */
@@ -77,13 +84,14 @@ export function currentSkillActivation(session: Session): SkillActivation | unde
  */
 export function pushTemporaryGrant(
   session: Session,
-  grant: { source: string; keys: Iterable<string>; activationId?: number },
+  grant: { source: string; keys?: Iterable<string>; rules?: readonly PermissionRule[]; activationId?: number },
 ): { grant: TemporaryGrant; release: () => void } {
   const record: TemporaryGrant = {
     id: ++session.grantSeq,
     source: grant.source,
     turnId: session.turnId,
-    keys: new Set(grant.keys),
+    keys: new Set(grant.keys ?? []),
+    rules: grant.rules ?? [],
     ...(grant.activationId !== undefined ? { activationId: grant.activationId } : {}),
   };
   session.temporaryGrants.push(record);
@@ -95,12 +103,23 @@ export function pushTemporaryGrant(
   };
 }
 
-/** Most recent temporary grant (current turn) covering any of the scope's lookup keys. */
-export function temporaryGrantFor(session: Session, scope: PermissionScope): TemporaryGrant | undefined {
+/**
+ * Most recent temporary grant (current turn) covering the call: by scope key,
+ * or — when `call` is given and the scope is not `forceAsk` — by rule.
+ */
+export function temporaryGrantFor(
+  session: Session,
+  scope: PermissionScope,
+  call?: RuleCall,
+): { grant: TemporaryGrant; rule?: PermissionRule } | undefined {
   for (let i = session.temporaryGrants.length - 1; i >= 0; i--) {
     const grant = session.temporaryGrants[i]!;
     if (grant.turnId !== session.turnId) continue;
-    if (scope.lookup.some((key) => grant.keys.has(key))) return grant;
+    if (scope.lookup.some((key) => grant.keys.has(key))) return { grant };
+    if (call && scope.forceAsk === undefined && grant.rules.length > 0) {
+      const rule = firstMatchingRule(grant.rules, call);
+      if (rule) return { grant, rule };
+    }
   }
   return undefined;
 }

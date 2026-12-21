@@ -67,11 +67,15 @@ export async function ensurePermission(
   // A remembered "always reject" beats any temporary grant (SA-86 layering:
   // remembered reject → temporary grant → remembered allow → ask).
   if (remembered === "reject") return remembered;
-  const grant = opts.ignoreRemembered ? undefined : temporaryGrantFor(session, scope);
-  if (grant) {
+  const granted = opts.ignoreRemembered
+    ? undefined
+    : temporaryGrantFor(session, scope, { toolName: tool.name, args: rawInput, cwd: session.cwd });
+  if (granted) {
+    const { grant, rule } = granted;
     logger.info(
       `权限 ${tool.name} 由临时授权放行（来源=${grant.source} turn=${grant.turnId}` +
-        `${grant.activationId !== undefined ? ` activation=${grant.activationId}` : ""}，非永久授权）`,
+        `${grant.activationId !== undefined ? ` activation=${grant.activationId}` : ""}` +
+        `${rule ? ` 规则=${rule.source}` : ""}，非永久授权）`,
     );
     return "allow";
   }
