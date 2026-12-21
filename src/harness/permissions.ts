@@ -1,6 +1,8 @@
+import { isAbsolute, resolve } from "node:path";
 import type { ClientChannel } from "../acp/client-channel.js";
 import { logger } from "../logger.js";
 import type { PermissionDecision, Session } from "../session.js";
+import { canonicalPath } from "../tools/scope.js";
 import { temporaryGrantFor } from "./grants.js";
 import type { PermissionScope, Tool } from "./tool.js";
 
@@ -67,9 +69,19 @@ export async function ensurePermission(
   // A remembered "always reject" beats any temporary grant (SA-86 layering:
   // remembered reject → temporary grant → remembered allow → ask).
   if (remembered === "reject") return remembered;
+  const target =
+    typeof rawInput.path === "string" && rawInput.path !== ""
+      ? (isAbsolute(rawInput.path) ? rawInput.path : resolve(session.cwd, rawInput.path))
+      : undefined;
+  const canonical = target ? await canonicalPath(target) : undefined;
   const granted = opts.ignoreRemembered
     ? undefined
-    : temporaryGrantFor(session, scope, { toolName: tool.name, args: rawInput, cwd: session.cwd });
+    : temporaryGrantFor(session, scope, {
+        toolName: tool.name,
+        args: rawInput,
+        cwd: session.cwd,
+        canonicalPath: canonical,
+      });
   if (granted) {
     const { grant, rule } = granted;
     logger.info(

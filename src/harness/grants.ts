@@ -12,8 +12,9 @@ import type { PermissionScope } from "./tool.js";
  *   ("always") decision: it never touches `session.permissions`, is bound to a
  *   turn (and optionally an activation), and is dropped with it. In
  *   `ensurePermission` it sits *after* the remembered-reject hard deny and
- *   *before* remembered allows, and it never applies when a decision must be
- *   asked again (hook `ask`, `forceAsk`).
+ *   *before* remembered allows. Hook `ask` and high-risk scopes (`ignoreRemembered`)
+ *   ignore both temporary grants and remembered decisions; other `forceAsk` calls
+ *   (e.g. outside the workspace) cannot be answered by rule-based grants.
  *
  * `beginTurn` / `endTurn` bracket every prompt turn in `SangxiaAgent.prompt`
  * (its `finally`), so records are cleared on normal end, cancel and error alike.

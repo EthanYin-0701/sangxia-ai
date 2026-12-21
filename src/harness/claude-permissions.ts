@@ -303,6 +303,8 @@ export interface RuleCall {
   cwd: string;
   /** Root for `/x` rules; defaults to `cwd`. */
   projectRoot?: string;
+  /** Canonical (realpath) path of the target for path rules, when known. */
+  canonicalPath?: string;
 }
 
 function argPath(call: RuleCall): string {
@@ -334,8 +336,14 @@ export function ruleMatches(rule: PermissionRule, call: RuleCall): boolean {
       const command = String(call.args.command ?? "").trim();
       return !COMPOUND.test(command) && m.re.test(command);
     }
-    case "path":
-      return pathMatches(m.pattern, argPath(call), call.cwd, call.projectRoot);
+    case "path": {
+      const lexical = argPath(call);
+      if (!pathMatches(m.pattern, lexical, call.cwd, call.projectRoot)) return false;
+      if (call.canonicalPath !== undefined && !pathMatches(m.pattern, call.canonicalPath, call.cwd, call.projectRoot)) {
+        return false;
+      }
+      return true;
+    }
     case "domain": {
       try {
         return new URL(String(call.args.url ?? "")).hostname.toLowerCase() === m.host;
@@ -352,13 +360,21 @@ export function firstMatchingRule(rules: readonly PermissionRule[], call: RuleCa
 }
 
 /**
- * The Sangxia remembered-permission key a Bash prefix rule corresponds to
- * (`bash:prefix:git status`), when there is one — so a rule and an "always
- * allow" for the same command prefix share one canonical key.
+ * The Sangxia remembered-permission key a Bash rule corresponds to
+ * (`bash:prefix:git status`, `bash:exact:npm test`), when there is one — so a
+ * rule and an "always allow/reject" share one canonical key.
+ *
+ * Only exact rules and two-token prefixes (program + subcommand, e.g. `git status`)
+ * round-trip through `commandPrefix`; single-token prefixes (e.g. `rm:*`, `git:*`)
+ * return `undefined` because their scope lookup keys depend on the second token.
  */
 export function rememberKeyForRule(rule: PermissionRule): string | undefined {
   if (rule.tools.length === 1 && rule.tools[0] === "bash") {
-    if (rule.matcher.type === "prefix" && commandPrefix(rule.matcher.text) === rule.matcher.text) {
+    if (
+      rule.matcher.type === "prefix" &&
+      rule.matcher.text.includes(" ") &&
+      commandPrefix(rule.matcher.text) === rule.matcher.text
+    ) {
       return `bash:prefix:${rule.matcher.text}`;
     }
     if (rule.matcher.type === "exact") return `bash:exact:${rule.matcher.text}`;

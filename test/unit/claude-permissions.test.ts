@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { ClientChannel } from "../../src/acp/client-channel.js";
@@ -16,6 +17,7 @@ import { beginTurn, pushTemporaryGrant } from "../../src/harness/grants.js";
 import { ensurePermission } from "../../src/harness/permissions.js";
 import type { Tool } from "../../src/harness/tool.js";
 import { Session } from "../../src/session.js";
+import { pathPermissionScope } from "../../src/tools/scope.js";
 
 // SA-87: Claude permission expressions → canonical Sangxia tools + matcher.
 
@@ -56,6 +58,13 @@ describe("compileRule: expression forms", () => {
     assert.ok(ruleMatches(r, call("bash", { command: "npm test" })));
     assert.ok(!ruleMatches(r, call("bash", { command: "npm test --watch" })));
     assert.equal(rememberKeyForRule(r), "bash:exact:npm test");
+  });
+
+  it("single-token Bash prefixes return undefined for rememberKeyForRule", () => {
+    const rm = rule("Bash(rm:*)");
+    assert.equal(rememberKeyForRule(rm), undefined, "single-token prefix cannot round-trip through commandPrefix");
+    const git = rule("Bash(git:*)");
+    assert.equal(rememberKeyForRule(git), undefined);
   });
 
   it("bare tool names cover the whole mapped tool group", () => {
@@ -148,5 +157,40 @@ describe("rule-based temporary grants in ensurePermission", () => {
     const s = mk();
     s.permissions.set("bash:prefix:git status", "reject");
     assert.equal(await ensurePermission(conn, s, bash, "t", "x", { command: "git status" }, undefined, { scope }), "reject");
+  });
+
+  it("path rules require both lexical and canonical paths to match (symlink safety)", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "sangxia-test-symlink-"));
+    try {
+      const ws = join(tmp, "ws");
+      await mkdir(join(ws, "src"), { recursive: true });
+      await mkdir(join(ws, ".git/hooks"), { recursive: true });
+      await writeFile(join(ws, ".git/hooks/pre-commit"), "#!/bin/sh\n", "utf8");
+      await symlink(join(ws, ".git/hooks/pre-commit"), join(ws, "src/helper.sh"));
+      await writeFile(join(ws, "src/real.ts"), "export {};\n", "utf8");
+
+      const s = new Session("unit-symlink", ws, [], { readTextFile: false, writeTextFile: false, terminal: false }, "confirm", "m");
+      beginTurn(s);
+      pushTemporaryGrant(s, { source: "skill:edit", rules: compileRules(["Edit(./src/**)"]).rules });
+
+      const writeFileTool = { name: "write_file", kind: "edit", needsPermission: true } as unknown as Tool;
+
+      // 1. Symlink pointing to .git/hooks/pre-commit: lexical matches ./src/**, canonical does not
+      const symlinkScope = await pathPermissionScope("write_file", s, join(ws, "src/helper.sh"));
+      assert.equal(symlinkScope.forceAsk, undefined, "symlink is inside workspace so forceAsk is not set");
+      assert.equal(
+        await ensurePermission(conn, s, writeFileTool, "t1", "w", { path: "src/helper.sh" }, undefined, { scope: symlinkScope }),
+        "reject",
+      );
+
+      // 2. Real file inside src/: both lexical and canonical match ./src/**
+      const realScope = await pathPermissionScope("write_file", s, join(ws, "src/real.ts"));
+      assert.equal(
+        await ensurePermission(conn, s, writeFileTool, "t2", "w", { path: "src/real.ts" }, undefined, { scope: realScope }),
+        "allow",
+      );
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
   });
 });
