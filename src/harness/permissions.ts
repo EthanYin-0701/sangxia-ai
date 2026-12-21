@@ -1,6 +1,7 @@
 import type { ClientChannel } from "../acp/client-channel.js";
 import { logger } from "../logger.js";
 import type { PermissionDecision, Session } from "../session.js";
+import { temporaryGrantFor } from "./grants.js";
 import type { PermissionScope, Tool } from "./tool.js";
 
 /**
@@ -63,7 +64,21 @@ export async function ensurePermission(
   if (signal?.aborted) return "reject";
   const scope = opts.scope ?? { lookup: [tool.name], remember: tool.name };
   const remembered = opts.ignoreRemembered ? undefined : rememberedDecision(session, scope);
-  if (remembered) return remembered;
+  // A remembered "always reject" beats any temporary grant (SA-86 layering:
+  // remembered reject → temporary grant → remembered allow → ask).
+  if (remembered === "reject") return remembered;
+  const grant = opts.ignoreRemembered ? undefined : temporaryGrantFor(session, scope);
+  if (grant) {
+    logger.info(
+      `权限 ${tool.name} 由临时授权放行（来源=${grant.source} turn=${grant.turnId}` +
+        `${grant.activationId !== undefined ? ` activation=${grant.activationId}` : ""}，非永久授权）`,
+    );
+    return "allow";
+  }
+  if (remembered) {
+    logger.info(`权限 ${tool.name} 由永久授权放行（总是允许）`);
+    return remembered;
+  }
 
   const suffix = scope.label ? `（${scope.label}）` : "";
   let onAbort: (() => void) | undefined;

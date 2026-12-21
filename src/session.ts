@@ -4,6 +4,7 @@ import { HookRegistry } from "./hooks/index.js";
 import type { ChatMessage } from "./llm/types.js";
 import type { McpConnection } from "./mcp/client.js";
 import type { Skill } from "./skills/index.js";
+import type { SkillActivation, TemporaryGrant } from "./harness/grants.js";
 import type { AgentConfig } from "./config.js";
 
 /** Which file/terminal operations the connected client supports. */
@@ -84,6 +85,21 @@ export class Session {
 
   /** Skills discovered for this session's cwd (name + description + SKILL.md path). */
   skills: Skill[] = [];
+
+  /** Id of the current/last prompt turn (bumped by `beginTurn`, SA-86). */
+  turnId = 0;
+
+  /** Sequence for activation / grant ids. */
+  grantSeq = 0;
+
+  /** Skills loaded via `use_skill` in the current turn (innermost last). Cleared by `endTurn`. */
+  skillActivations: SkillActivation[] = [];
+
+  /**
+   * Turn-scoped allows that are *not* remembered decisions (project-init
+   * grants, skill `allowed-tools`). Never written to {@link permissions}.
+   */
+  temporaryGrants: TemporaryGrant[] = [];
 
   /** Prevent repeatedly asking about project initialization in one session. */
   initializationChecked = false;

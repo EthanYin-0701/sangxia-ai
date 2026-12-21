@@ -367,6 +367,9 @@ description: 一句话说明何时用它（会进 system prompt 清单）
 
 - **发现目录**：默认 `<cwd>/skills` 与 `~/.config/sangxia/skills`（同名时项目优先，即项目技能盖过全局同名技能）；也可以用 `config.skills.dirs` 显式指定目录列表（相对路径按会话 cwd 解析）——注意 `dirs` **非空即替换**默认列表，那时全局技能目录不会自动参与，需要自己把它一并列进去。
 - **技能目录**：`use_skill` 返回的第一行是 `技能目录: <该技能的绝对目录>`，`SKILL.md` 里引用随技能附带的脚本时写成 `<技能目录>/scripts/...`，不要在正文里用 shell 循环猜路径（Windows 上 `bash` 工具实际跑的是 PowerShell）。
+- **frontmatter 语法**（`src/skills/frontmatter.ts`）：YAML 的安全子集——单行标量（含单/双引号）、缩进续行的多行标量、`>` / `|` 块标量、`[a, b]` 行内列表（可跨行）与 `- item` 块列表；嵌套映射原样保留为文本，不做解释。括号与引号内的逗号/空格不会切分列表项，所以 `allowed-tools: Bash(git add:*), Read` 这类 Claude 权限表达式能正确解析。
+- **已解析的字段**：`allowed-tools`、`user-invocable`、`disable-model-invocation`、`context`、`argument-hint`（其它字段原样保留）。目前只是**解析并记录**，还不改变行为：`allowed-tools` 的授权匹配和按 `disable-model-invocation` 过滤清单分别由后续的 SA-79 / SA-82 接入。
+- **技能激活**：每次 `use_skill` 都会在当前 turn 记一条激活记录（技能名、turn、父激活）；turn 结束、被取消或出错时全部清空。每轮临时授权（`src/harness/grants.ts`，例如项目初始化时的授权）**不会**写进"总是允许/总是拒绝"的记忆。权限判定顺序为：已记住的「总是拒绝」→ 本轮临时授权 → 已记住的「总是允许」→ 弹窗询问。hook `ask` / `forceAsk` 会同时忽略临时授权和已记住的决策。
 - **开关**：`config.skills.enabled`。
 
 ## Hook（生命周期钩子）

@@ -26,6 +26,7 @@ import type { ClientChannel } from "./acp/client-channel.js";
 import { promptToText } from "./acp/content.js";
 import type { Config } from "./config.js";
 import { effortOption, isAllowedEffort, modelEfforts, type EffortChoices } from "./efforts.js";
+import { beginTurn, endTurn, pushTemporaryGrant } from "./harness/grants.js";
 import { runTurn } from "./harness/loop.js";
 import { type Tool, ToolRegistry } from "./harness/tool.js";
 import { createHookRegistry, hookPayload, type HookRegistry } from "./hooks/index.js";
@@ -796,6 +797,9 @@ export class SangxiaAgent {
       throw RequestError.invalidParams({ sessionId: "该会话已有 prompt 在运行中，请先取消或等待其结束" });
     }
     session.promptInFlight = true; // synchronous claim — no await between check and set
+    // SA-86: skill activations / temporary grants are scoped to this turn and
+    // dropped in the `finally` below (normal end, cancel and error alike).
+    const turnId = beginTurn(session);
     let settle: () => void = () => {};
     session.turnSettled = new Promise<void>((resolve) => {
       settle = resolve;
@@ -889,6 +893,7 @@ export class SangxiaAgent {
       signal?.removeEventListener("abort", onRequestAbort);
       if (session.abort === abort) session.abort = null; // only clear our own reference
       this.#cancelledWhileRestoring.delete(params.sessionId);
+      endTurn(session, turnId);
       session.promptInFlight = false;
       session.lastActivityAt = Date.now(); // the idle clock starts when the turn ends
       settle();
@@ -954,8 +959,10 @@ export class SangxiaAgent {
       dirPermissionKey("write_file", grantDirs[0]!),
       ...grantDirs.flatMap((dir) => ["read_file", "list_dir", "glob", "grep"].map((tool) => dirPermissionKey(tool, dir))),
     ];
-    const previousGrants = new Map(grantKeys.map((key) => [key, session.permissions.get(key)]));
-    for (const key of grantKeys) session.permissions.set(key, "allow");
+    // SA-86: a turn-scoped temporary grant, not a write into the remembered
+    // `session.permissions` map — so a remembered "always reject" still wins and
+    // an "always" choice made during initialization is not rolled back.
+    const initGrant = pushTemporaryGrant(session, { source: "project-init", keys: grantKeys });
     session.messages.push({
       role: "user",
       content: [
@@ -980,10 +987,7 @@ export class SangxiaAgent {
       // (its write_file calls would otherwise never show up in turn_end).
       await this.runTurnEnd(session, initStopReason, Date.now() - initStartedAt, "init");
     } finally {
-      for (const [key, previous] of previousGrants) {
-        if (previous) session.permissions.set(key, previous);
-        else session.permissions.delete(key);
-      }
+      initGrant.release();
     }
     const system = session.messages.find((message) => message.role === "system");
     if (system) {
