@@ -193,4 +193,40 @@ describe("rule-based temporary grants in ensurePermission", () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("path rules match when the workspace cwd is itself a symlink", async () => {
+    const tmp = await mkdtemp(join(tmpdir(), "sangxia-test-symlink-ws-"));
+    try {
+      const realWs = join(tmp, "real-ws");
+      const linkWs = join(tmp, "link-ws");
+      await mkdir(join(realWs, "src"), { recursive: true });
+      await mkdir(join(realWs, ".git/hooks"), { recursive: true });
+      await writeFile(join(realWs, ".git/hooks/pre-commit"), "#!/bin/sh\n", "utf8");
+      await symlink(join(realWs, ".git/hooks/pre-commit"), join(realWs, "src/helper.sh"));
+      await writeFile(join(realWs, "src/real.ts"), "export {};\n", "utf8");
+      await symlink(realWs, linkWs);
+
+      const s = new Session("unit-symlink-ws", linkWs, [], { readTextFile: false, writeTextFile: false, terminal: false }, "confirm", "m");
+      beginTurn(s);
+      pushTemporaryGrant(s, { source: "skill:edit", rules: compileRules(["Edit(./src/**)"]).rules });
+
+      const writeFileTool = { name: "write_file", kind: "edit", needsPermission: true } as unknown as Tool;
+
+      // 1. Plain file in symlinked workspace: both lexical and canonical match
+      const realScope = await pathPermissionScope("write_file", s, join(linkWs, "src/real.ts"));
+      assert.equal(
+        await ensurePermission(conn, s, writeFileTool, "t1", "w", { path: "src/real.ts" }, undefined, { scope: realScope }),
+        "allow",
+      );
+
+      // 2. Symlink inside symlinked workspace pointing outside src/ (.git/hooks): rejected
+      const symlinkScope = await pathPermissionScope("write_file", s, join(linkWs, "src/helper.sh"));
+      assert.equal(
+        await ensurePermission(conn, s, writeFileTool, "t2", "w", { path: "src/helper.sh" }, undefined, { scope: symlinkScope }),
+        "reject",
+      );
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

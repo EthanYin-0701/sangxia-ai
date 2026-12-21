@@ -73,7 +73,10 @@ export async function ensurePermission(
     typeof rawInput.path === "string" && rawInput.path !== ""
       ? (isAbsolute(rawInput.path) ? rawInput.path : resolve(session.cwd, rawInput.path))
       : undefined;
-  const canonical = target ? await canonicalPath(target) : undefined;
+  const [canonical, canonicalCwd] = await Promise.all([
+    target ? canonicalPath(target) : Promise.resolve(undefined),
+    canonicalPath(session.cwd),
+  ]);
   const granted = opts.ignoreRemembered
     ? undefined
     : temporaryGrantFor(session, scope, {
@@ -81,6 +84,7 @@ export async function ensurePermission(
         args: rawInput,
         cwd: session.cwd,
         canonicalPath: canonical,
+        canonicalCwd,
       });
   if (granted) {
     const { grant, rule } = granted;

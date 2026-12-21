@@ -305,6 +305,10 @@ export interface RuleCall {
   projectRoot?: string;
   /** Canonical (realpath) path of the target for path rules, when known. */
   canonicalPath?: string;
+  /** Canonical (realpath) cwd for matching canonical targets against canonical anchors. */
+  canonicalCwd?: string;
+  /** Canonical (realpath) projectRoot for matching canonical targets against canonical anchors. */
+  canonicalProjectRoot?: string;
 }
 
 function argPath(call: RuleCall): string {
@@ -339,8 +343,12 @@ export function ruleMatches(rule: PermissionRule, call: RuleCall): boolean {
     case "path": {
       const lexical = argPath(call);
       if (!pathMatches(m.pattern, lexical, call.cwd, call.projectRoot)) return false;
-      if (call.canonicalPath !== undefined && !pathMatches(m.pattern, call.canonicalPath, call.cwd, call.projectRoot)) {
-        return false;
+      if (call.canonicalPath !== undefined) {
+        const canonicalCwd = call.canonicalCwd ?? call.cwd;
+        const canonicalProjectRoot = call.canonicalProjectRoot ?? call.projectRoot ?? canonicalCwd;
+        if (!pathMatches(m.pattern, call.canonicalPath, canonicalCwd, canonicalProjectRoot)) {
+          return false;
+        }
       }
       return true;
     }
